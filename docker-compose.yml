@@ -1,0 +1,53 @@
+# 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+# Spins up the whole stack: the tracker worker that subscribes to Hyperliquid's
+# public `trades` firehose, tracks each watched wallet's perp positions in memory,
+# and pushes lifecycle notifications (open/add/reduce/close/flip) to Telegram.
+#
+#   make up          # rebuild + start in the background (picks up code changes)
+#   docker compose up --build
+#
+# Unlike the Hyperdash dashboard, this stack has no Redis / Postgres / frontend:
+# the chain (clearinghouseState) is the durable store for positions, and the ONLY
+# thing persisted locally is the SQLite watchlist — kept on the `tracker-data`
+# volume so `/add`ed wallets survive a redeploy.
+#
+# Telegram credentials come from .env (copy .env.example → .env). Without them the
+# tracker still runs and logs notifications instead of pushing them.
+
+services:
+  tracker:
+    build:
+      context: .
+      # The Rust port of the tracker; docker/Dockerfile.tracker is the original
+      # Python image, kept while both implementations live side by side.
+      dockerfile: docker/Dockerfile.tracker-rs
+    container_name: hl-tracker
+    restart: unless-stopped
+    # Docker <= 20.10.9's default seccomp profile blocks the clone3() syscall
+    # (returning EPERM instead of ENOSYS), and python:3.14-slim's newer glibc
+    # creates threads via clone3(). Without this, aiosqlite/asyncio can't start
+    # a thread and the worker crashes on boot with "can't start new thread".
+    # Remove this line once the host Docker is >= 20.10.10 (which allows clone3
+    # in the default profile) — it's a workaround, not a permanent requirement.
+    security_opt:
+      - seccomp=unconfined
+    # Loads Telegram creds from .env (copy .env.example → .env before `up`).
+    # The tracker still degrades to log-only delivery if the vars inside are
+    # blank; the file itself must exist for these older Compose versions.
+    env_file:
+      - .env
+    environment:
+      # Keep the watchlist DB on the named volume below, not the ephemeral layer.
+      - TRACKER_DB_PATH=/data/tracker.db
+    volumes:
+      - tracker-data:/data
+    networks:
+      - hl-net
+
+networks:
+  hl-net:
+    driver: bridge
+
+volumes:
+  # Persists the SQLite watchlist (the only stored state) across redeploys.
+  tracker-data:
